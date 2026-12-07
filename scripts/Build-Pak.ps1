@@ -4,7 +4,9 @@
 param(
     [string]$EngineRoot = (Join-Path $env:ProgramFiles 'Epic Games\UE_4.27'),
     [string]$BuildRoot = 'D:\DRGModBuild\ScalebrambleGroupPing',
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '1.0.0'
+    [string]$StockPak,
+    [string]$UAssetApiDll,
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '1.0.1'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,6 +21,8 @@ $tools = Join-Path $EngineRoot 'Engine'
 $editor = Join-Path $tools 'Binaries/Win64/UE4Editor-Cmd.exe'
 $unrealPak = Join-Path $tools 'Binaries/Win64/UnrealPak.exe'
 $dist = Join-Path $root 'dist'
+# Stock projectile whose collision sphere can intercept the laser beam.
+$projectilePackage = 'Content/Enemies/TentaclePlant/PRJ_TentaclePlant_New'
 $null = New-Item -ItemType Directory -Path $workspace,$run,$dist -Force
 Copy-Item -LiteralPath (Join-Path $source 'FSD.uproject'),(Join-Path $source 'Source') -Destination $workspace -Recurse -Force
 ${env:UE-LocalDataCachePath} = Join-Path $BuildRoot 'DerivedDataCache'
@@ -33,6 +37,30 @@ function Invoke-BuildStage([string]$ToolPath, [string]$Stage, [string[]]$ToolArg
         throw "$Stage failed. See $log"
     }
 }
+
+# Resolve the local DRG install without assuming its Steam library drive.
+if (!$StockPak) {
+    foreach ($registryRoot in 'HKLM:/SOFTWARE','HKLM:/SOFTWARE/WOW6432Node') {
+        $gameKey = Join-Path $registryRoot 'Microsoft/Windows/CurrentVersion/Uninstall/Steam App 548430'
+        $install = Get-ItemPropertyValue -LiteralPath $gameKey -Name InstallLocation -ErrorAction SilentlyContinue
+        if ($install) { $StockPak = Join-Path $install 'FSD/Content/Paks/FSD-WindowsNoEditor.pak'; break }
+    }
+}
+if (!$StockPak -or !(Test-Path -LiteralPath $StockPak -PathType Leaf)) { throw 'Pass the installed FSD Pak with -StockPak.' }
+$StockPak = (Resolve-Path -LiteralPath $StockPak).Path
+if (!$UAssetApiDll) {
+    # Match the UAssetAPI release used for the UE 4.27 native projectile package.
+    $apiVersion = '1.1.0'
+    $apiFolder = Join-Path $BuildRoot "Dependencies/UAssetAPI-$apiVersion"
+    $UAssetApiDll = Join-Path $apiFolder 'UAssetAPI.dll'
+    if (!(Test-Path -LiteralPath $UAssetApiDll -PathType Leaf)) {
+        $apiZip = Join-Path $run "UAssetAPI-v$apiVersion.zip"
+        Invoke-WebRequest "https://github.com/atenfyr/UAssetAPI/releases/download/v$apiVersion/UAssetAPI-v$apiVersion.zip" `
+            -OutFile $apiZip -TimeoutSec 60
+        Expand-Archive -LiteralPath $apiZip -DestinationPath $apiFolder -Force
+    }
+}
+$UAssetApiDll = (Resolve-Path -LiteralPath $UAssetApiDll).Path
 
 Invoke-BuildStage (Join-Path $tools 'Build/BatchFiles/Build.bat') 'compile' @('FSDEditor','Win64','Development',
     "-Project=$project",'-WaitMutex','-NoHotReloadFromIDE')
@@ -50,11 +78,19 @@ $registry = Join-Path $run 'AssetRegistry.bin'
 Invoke-BuildStage $editor 'registry' ($common + @('-DDC=NoShared','-run=GroupPingAuthor',"-RegistryInput=$cookedRoot/AssetRegistry.bin",
     "-RegistryOutput=$registry","-abslog=$run/registry-editor.log"))
 
-# Stage just the locally authored asset and its filtered registry.
+# Fix the trace on the asset that owns the blocking shape before mounting it.
+$stock = Join-Path $run 'Stock'
+$patched = Join-Path $run 'Patched'
+Invoke-BuildStage $unrealPak 'extract-projectile' @($StockPak,'-Extract',$stock,"-Filter=FSD/$projectilePackage.*",'-abslog=NUL')
+& (Join-Path $PSScriptRoot 'Set-VartokLaserResponse.ps1') -Source "$stock/FSD/$projectilePackage.uasset" `
+    -Destination "$patched/$projectilePackage.uasset" -UAssetApiDll $UAssetApiDll
+
+# Stage the client Blueprint and the two files of the modified stock projectile.
 $files = [ordered]@{'AssetRegistry.bin' = $registry}
 foreach ($extension in 'uasset','uexp') {
     $relative = "Content/$moduleName/InitCave.$extension"
     $files[$relative] = Join-Path $cookedRoot $relative
+    $files["$projectilePackage.$extension"] = Join-Path $patched "$projectilePackage.$extension"
 }
 $response = Join-Path $run 'pack.txt'
 $files.GetEnumerator() | ForEach-Object {
@@ -69,7 +105,7 @@ $list = Get-Content -LiteralPath "$run/list.log" -Raw
 $entries = [regex]::Matches($list, '"([^"\r\n]+)" offset: \d+, size: \d+ bytes') | ForEach-Object { $_.Groups[1].Value }
 if ($list -notmatch '(?m)\bMount point \.\./\.\./\.\./FSD/\r?$' -or
     (Compare-Object @($files.Keys) @($entries) -CaseSensitive) -or
-    !(Select-String -LiteralPath "$run/verify.log" -SimpleMatch 'healthy, 3 files checked.' -Quiet)) {
+    !(Select-String -LiteralPath "$run/verify.log" -SimpleMatch "healthy, $($files.Count) files checked." -Quiet)) {
     throw "Unexpected Pak mount, contents or integrity. See $run."
 }
 
