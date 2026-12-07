@@ -10,6 +10,7 @@
 #include "K2Node_CallFunction.h"
 #include "K2Node_CustomEvent.h"
 #include "K2Node_DynamicCast.h"
+#include "K2Node_EnumEquality.h"
 #include "K2Node_Event.h"
 #include "K2Node_IfThenElse.h"
 #include "K2Node_MacroInstance.h"
@@ -39,6 +40,21 @@ constexpr TCHAR EnemyStencil[] = TEXT("253");
 
 #include "PingGraph.inl"
 
+// Markers can outlive their active outline, including immediately after a player switches targets.
+UEdGraphPin* ActivePing(UEdGraph* Graph, UEdGraphPin* Exec, UEdGraphPin* Target)
+{
+    auto* HasTarget = Branch(Graph, Exec, Valid(Graph, Target));
+    auto* Get = Call(Graph, AActor::StaticClass(), TEXT("GetComponentByClass"), nullptr, Target);
+    ClassPin(Get, TEXT("ComponentClass"), UOutlineComponent::StaticClass());
+    auto* Outline = Cast(Graph, Out(Get), UOutlineComponent::StaticClass());
+    auto* HasOutline = Branch(Graph, Then(HasTarget), Valid(Graph, Outline));
+    auto* Equal = Node<UK2Node_EnumEquality>(Graph);
+    Equal->AllocateDefaultPins();
+    Wire(Read(Graph, TEXT("CurrentOutline"), UOutlineComponent::StaticClass(), Outline), Equal, TEXT("A"));
+    Pin(Equal, TEXT("B"))->DefaultValue = StaticEnum<EOutline>()->GetNameByValue(int64(EOutline::OL_ENEMY)).ToString();
+    return Then(Branch(Graph, Then(HasOutline), Out(Equal)));
+}
+
 // Add the root selected by a replicated marker, resolving a node through its own parent.
 UEdGraphPin* CollectRoots(UEdGraph* Graph, UEdGraphPin* Exec)
 {
@@ -46,7 +62,7 @@ UEdGraphPin* CollectRoots(UEdGraph* Graph, UEdGraphPin* Exec)
     auto* Marker = Cast(Graph, Pin(Loop, TEXT("Array Element")), ALaserPointerMarker::StaticClass());
     auto* Target = Read(Graph, TEXT("LookAtActor"), ALaserPointerMarker::StaticClass(), Marker);
     auto* Root = Cast(Graph, Target, ATentaclePlant::StaticClass());
-    auto* HasRoot = Branch(Graph, Pin(Loop, TEXT("LoopBody")), Valid(Graph, Root));
+    auto* HasRoot = Branch(Graph, ActivePing(Graph, Pin(Loop, TEXT("LoopBody")), Target), Valid(Graph, Root));
     ArrayCall(Graph, TEXT("Array_AddUnique"), TEXT("Roots"), Then(HasRoot), Root);
 
     auto* NodeTarget = Cast(Graph, Target, ATentaclePlantNode::StaticClass());

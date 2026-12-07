@@ -21,6 +21,7 @@ $unrealPak = Join-Path $tools 'Binaries/Win64/UnrealPak.exe'
 $dist = Join-Path $root 'dist'
 $null = New-Item -ItemType Directory -Path $workspace,$run,$dist -Force
 Copy-Item -LiteralPath (Join-Path $source 'FSD.uproject'),(Join-Path $source 'Source') -Destination $workspace -Recurse -Force
+${env:UE-LocalDataCachePath} = Join-Path $BuildRoot 'DerivedDataCache'
 Write-Host "Build evidence: $run"
 
 # Preserve tool output for diagnosis and stop immediately on a failed build stage.
@@ -46,7 +47,7 @@ Invoke-BuildStage $editor 'cook' ($common + @('-run=Cook','-TargetPlatform=Windo
     '-NoGameAlwaysCook','-unversioned',"-CookDir=$workspace/Content/$moduleName", "-OutputDir=$cooked", "-abslog=$run/cook-editor.log"))
 $cookedRoot = Join-Path $cooked 'FSD'
 $registry = Join-Path $run 'AssetRegistry.bin'
-Invoke-BuildStage $editor 'registry' ($common + @('-run=GroupPingAuthor',"-RegistryInput=$cookedRoot/AssetRegistry.bin",
+Invoke-BuildStage $editor 'registry' ($common + @('-DDC=NoShared','-run=GroupPingAuthor',"-RegistryInput=$cookedRoot/AssetRegistry.bin",
     "-RegistryOutput=$registry","-abslog=$run/registry-editor.log"))
 
 # Stage just the locally authored asset and its filtered registry.

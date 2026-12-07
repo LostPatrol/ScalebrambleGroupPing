@@ -41,3 +41,24 @@ public:
     UFUNCTION(BlueprintPure)
     bool IsAlive() const { return true; }
 };
+
+// Stock stencil IDs used by the base game's outline component.
+UENUM(BlueprintType)
+enum class EOutline : uint8
+{
+    OL_NONE,
+    OL_FRIENDLY = 251,
+    OL_NEUTRAL,
+    OL_ENEMY,
+    OL_ITEM
+};
+
+UCLASS(Blueprintable)
+class UOutlineComponent : public UActorComponent
+{
+    GENERATED_BODY()
+public:
+    // The base game clears this when the marker's vanilla outline ends.
+    UPROPERTY(BlueprintReadOnly, Transient)
+    EOutline CurrentOutline = EOutline::OL_NONE;
+};
